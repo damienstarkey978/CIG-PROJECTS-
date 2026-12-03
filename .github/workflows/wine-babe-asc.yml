@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       step:
-        description: "status, set-review, verify, submit, prep or builds"
+        description: "status, set-review, verify, submit, prep, builds, rating or set-rating"
         required: true
         default: status
         type: choice
-        options: [status, set-review, verify, submit, prep, builds]
+        options: [status, set-review, verify, submit, prep, builds, rating, set-rating]
 
 permissions:
   contents: read

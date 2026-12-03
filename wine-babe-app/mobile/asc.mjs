@@ -11,13 +11,18 @@
 //                             listing text and review details copied from 1.0, What's New,
 //                             new screenshots from store-screenshots/, newest 1.0.1 build
 //   node asc.mjs builds       newest builds and their state
+//   node asc.mjs rating       age rating of each app info and its answers
+//   node asc.mjs set-rating   on the editable app info (needs a version in prep): alcohol
+//                             references set to frequent, and the rating overridden to 18+
+//                             if Apple's computed rating isn't 18+ already
 import crypto from "node:crypto";
 import fs from "node:fs";
 
 const BUNDLE_ID = "com.winebabescanner.app";
-const VERSION = process.env.ASC_VERSION || "1.0.1";
-const FIRST = "1.0";
-const WHATS_NEW = "A fresh look for every result: the Wine Babe Score up top, a clear Skinny Sip Approved badge, and a See All Skinny Sip Approved Wines list on the home screen.";
+const VERSION = process.env.ASC_VERSION || "1.0.2";
+const FIRST = process.env.ASC_FROM || "1.0.1"; // live version that prep copies listing text and review details from
+const WHATS_NEW = "The Wine Babe Transparency Scanner — discover what's really inside your glass. Uncover sugar content, calories, ingredients, and more. Explore our exclusive Skinny Sip Approved wine list, featuring wines with a verified 1 gram of sugar or less per 5 oz glass. More transparency. More informed choices.";
+const REPLACE_SHOTS = process.env.ASC_SHOTS === "1"; // prep only replaces screenshots when asked
 const SHOTS = ["1-home.png", "2-scanning.png", "3-result.png", "4-checks.png", "5-breakdown.png"];
 const SHOT_TYPE = "APP_IPHONE_67"; // 1320 x 2868, the 6.9" iPhone set
 const SITE = "https://winebabescanner.com";
@@ -152,7 +157,16 @@ async function prep(app) {
     }
     console.log(`Listing text ${pl.attributes.locale}: copied from ${FIRST}, What's New set`);
 
-    // Screenshots: old ones out of every set, the new five into the 6.9" set.
+    // Screenshots: kept as Apple copied them, unless ASC_SHOTS=1 asks for the new five.
+    if (!REPLACE_SHOTS) {
+      const sets = (await asc(`/v1/appStoreVersionLocalizations/${l.id}/appScreenshotSets`)).data;
+      for (const st of sets) {
+        const n = (await asc(`/v1/appScreenshotSets/${st.id}/appScreenshots`)).data.length;
+        console.log(`Screenshots ${st.attributes.screenshotDisplayType}: ${n} (unchanged)`);
+      }
+      if (!sets.length) console.log("Screenshots: none on this version");
+      continue;
+    }
     const prevSets = (await asc(`/v1/appStoreVersionLocalizations/${pl.id}/appScreenshotSets`)).data;
     console.log(`${FIRST} screenshot sets: ${prevSets.map((x) => x.attributes.screenshotDisplayType).join(", ") || "none"}`);
     const sets = (await asc(`/v1/appStoreVersionLocalizations/${l.id}/appScreenshotSets`)).data;
@@ -199,10 +213,44 @@ async function prep(app) {
   } else console.log(`No processed ${VERSION} build yet; run prep again once it finishes processing`);
 }
 
+async function appInfos(app) {
+  const infos = (await asc(`/v1/apps/${app.id}/appInfos`)).data;
+  for (const i of infos) {
+    const decl = (await asc(`/v1/appInfos/${i.id}/ageRatingDeclaration`)).data;
+    const answers = Object.entries(decl.attributes).filter(([, v]) => v != null && v !== false && v !== "NONE").map(([k, v]) => `${k}=${v}`);
+    console.log(`App info ${i.attributes.state || i.attributes.appStoreState}: rating ${i.attributes.appStoreAgeRating}; answers ${answers.join(", ") || "all none/no"}`);
+    i.decl = decl;
+  }
+  return infos;
+}
+
+async function setRating(app) {
+  const infos = await appInfos(app);
+  const done = ["READY_FOR_DISTRIBUTION", "READY_FOR_SALE", "REPLACED_WITH_NEW_INFO"];
+  const edit = infos.find((i) => !done.includes(i.attributes.state || i.attributes.appStoreState));
+  if (!edit) throw new Error("No editable app info; create the new version first (prep)");
+  const patch = (attributes) => asc(`/v1/ageRatingDeclarations/${edit.decl.id}`, "PATCH", { type: "ageRatingDeclarations", id: edit.decl.id, attributes });
+  if (edit.decl.attributes.alcoholTobaccoOrDrugUseOrReferences !== "FREQUENT_OR_INTENSE") {
+    await patch({ alcoholTobaccoOrDrugUseOrReferences: "FREQUENT_OR_INTENSE" });
+    console.log("Alcohol, tobacco or drug use or references: set to Frequent or Intense");
+  }
+  let info = (await asc(`/v1/appInfos/${edit.id}`)).data;
+  console.log(`Computed rating now: ${info.attributes.appStoreAgeRating}`);
+  if (info.attributes.appStoreAgeRating !== "EIGHTEEN_PLUS") {
+    await patch({ ageRatingOverrideV2: "EIGHTEEN_PLUS" });
+    console.log("Age rating override: 18+");
+    info = (await asc(`/v1/appInfos/${edit.id}`)).data;
+  }
+  console.log(`Rating on the editable app info: ${info.attributes.appStoreAgeRating}`);
+  await appInfos(app);
+}
+
 const cmd = process.argv[2] || "status";
 const s = await load();
 if (cmd === "prep") { await prep(s.app); show(await load()); process.exit(0); }
 if (cmd === "builds") { await builds(s.app); process.exit(0); }
+if (cmd === "rating") { await appInfos(s.app); process.exit(0); }
+if (cmd === "set-rating") { await setRating(s.app); process.exit(0); }
 if (!s.ver) { show(s); process.exit(cmd === "status" ? 0 : 1); }
 if (cmd === "status") show(s);
 else if (cmd === "set-review") {
