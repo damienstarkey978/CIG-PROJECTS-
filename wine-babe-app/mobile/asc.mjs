@@ -80,6 +80,7 @@ function show({ app, ver, detail, build, subs }) {
   if (!ver) { console.log(`Version ${VERSION}: not created yet`); return; }
   console.log(`Version ${VERSION}: ${ver.attributes.appVersionState || ver.attributes.appStoreState}, release ${ver.attributes.releaseType}${ver.attributes.earliestReleaseDate ? ` not before ${ver.attributes.earliestReleaseDate}` : ""}`);
   console.log(`Build: ${build ? `${build.attributes.version} ${build.attributes.processingState}` : "none attached"}`);
+  if (show.locs) for (const l of show.locs) console.log(`What's New (${l.attributes.locale}): ${l.attributes.whatsNew || "(empty)"}`);
   console.log(`Review contact: ${a.contactFirstName || ""} ${a.contactLastName || ""}, phone ${a.contactPhone ? "set" : "missing"}, email ${a.contactEmail ? "set" : "missing"}`);
   console.log(`Demo account required: ${a.demoAccountRequired}, name: ${a.demoAccountName || "(none)"}, password ${a.demoAccountPassword ? "set" : "missing"}`);
   console.log(`Notes match this script: ${(a.notes || "") === NOTES}`);
@@ -253,7 +254,7 @@ if (cmd === "builds") { await builds(s.app); process.exit(0); }
 if (cmd === "rating") { await appInfos(s.app); process.exit(0); }
 if (cmd === "set-rating") { await setRating(s.app); process.exit(0); }
 if (!s.ver) { show(s); process.exit(cmd === "status" ? 0 : 1); }
-if (cmd === "status") show(s);
+if (cmd === "status") { show.locs = (await asc(`/v1/appStoreVersions/${s.ver.id}/appStoreVersionLocalizations`)).data; show(s); }
 else if (cmd === "set-review") {
   const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
   const code = [...crypto.randomBytes(14)].map((b) => alphabet[b % alphabet.length]).join("");
