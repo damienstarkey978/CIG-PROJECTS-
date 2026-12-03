@@ -219,6 +219,7 @@ async function appInfos(app) {
     const decl = (await asc(`/v1/appInfos/${i.id}/ageRatingDeclaration`)).data;
     const answers = Object.entries(decl.attributes).filter(([, v]) => v != null && v !== false && v !== "NONE").map(([k, v]) => `${k}=${v}`);
     console.log(`App info ${i.attributes.state || i.attributes.appStoreState}: rating ${i.attributes.appStoreAgeRating}; answers ${answers.join(", ") || "all none/no"}`);
+    console.log(`  app info fields: ${Object.entries(i.attributes).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(", ")}`);
     i.decl = decl;
   }
   return infos;
