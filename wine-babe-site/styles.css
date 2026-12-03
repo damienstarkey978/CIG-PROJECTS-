@@ -400,6 +400,15 @@ footer {
   margin-bottom: 2rem;
 }
 
+.gifting .section-head p {
+  color: var(--muted);
+  margin: 0 0 0.95rem;
+}
+
+.gifting .section-head p:last-child {
+  margin-bottom: 0;
+}
+
 .gifting__bag {
   margin: 0 auto 2.75rem;
   width: min(28rem, 100%);
