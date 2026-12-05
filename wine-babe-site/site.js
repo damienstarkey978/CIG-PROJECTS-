@@ -52,24 +52,37 @@ try {
   });
 
   const sections = document.querySelectorAll("main section[id]");
-  if (sections.length && "IntersectionObserver" in window) {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return;
-          const visible = entry.intersectionRect.height;
-          const targetHeight = entry.boundingClientRect.height;
-          const enough =
-            visible >= 240 || visible >= Math.min(targetHeight, window.innerHeight) * 0.35;
-          if (!enough) return;
-          const id = entry.target.id;
-          if (!id || id === "top") return;
-          send(cleanPath(location.pathname), id);
+  if (sections.length) {
+    function sectionInView(section) {
+      const rect = section.getBoundingClientRect();
+      const view = window.innerHeight || 800;
+      const visible = Math.min(rect.bottom, view) - Math.max(rect.top, 0);
+      if (visible <= 0) return false;
+      return visible >= 240 || visible >= Math.min(rect.height, view) * 0.35;
+    }
+
+    function scanSections() {
+      const path = cleanPath(location.pathname);
+      sections.forEach((section) => {
+        if (!section.id || section.id === "top") return;
+        if (sectionInView(section)) send(path, section.id);
+      });
+    }
+
+    let ticking = false;
+    window.addEventListener(
+      "scroll",
+      () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          ticking = false;
+          scanSections();
         });
       },
-      { threshold: [0, 0.15, 0.35, 0.6] }
+      { passive: true }
     );
-    sections.forEach((section) => observer.observe(section));
+    scanSections();
   }
 } catch {
   // Counting should never affect the page.
