@@ -7,6 +7,7 @@ summary. Nothing here is shown on the public pages.
 
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -20,15 +21,52 @@ from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
 DB_PATH = os.environ.get("STATS_DB", "/data/visits.sqlite")
+GEO_DB = os.environ.get("GEO_DB", "/usr/share/dbip-city-lite.mmdb")
 STATS_USER = os.environ.get("STATS_USER", "winebabe")
 STATS_PASSWORD = os.environ.get("STATS_PASSWORD", "")
 HOST = "127.0.0.1"
 PORT = 8081
+PLACE_COLUMNS = ("city", "region", "country", "timezone")
 
 PATH_RE = re.compile(r"^/[A-Za-z0-9/_.-]{0,180}$")
 VID_RE = re.compile(r"^[A-Za-z0-9-]{8,80}$")
 
 _db_lock = threading.Lock()
+_geo_lock = threading.Lock()
+_geo_reader = None
+
+# Short names for the zones visitors are most likely to be in.
+ZONE_NAMES = {
+    "America/New_York": "Eastern",
+    "America/Detroit": "Eastern",
+    "America/Indiana/Indianapolis": "Eastern",
+    "America/Indiana/Marengo": "Eastern",
+    "America/Indiana/Petersburg": "Eastern",
+    "America/Indiana/Vevay": "Eastern",
+    "America/Indiana/Vincennes": "Eastern",
+    "America/Indiana/Winamac": "Eastern",
+    "America/Kentucky/Louisville": "Eastern",
+    "America/Kentucky/Monticello": "Eastern",
+    "America/Chicago": "Central",
+    "America/Indiana/Knox": "Central",
+    "America/Indiana/Tell_City": "Central",
+    "America/Menominee": "Central",
+    "America/North_Dakota/Beulah": "Central",
+    "America/North_Dakota/Center": "Central",
+    "America/North_Dakota/New_Salem": "Central",
+    "America/Denver": "Mountain",
+    "America/Boise": "Mountain",
+    "America/Phoenix": "Arizona",
+    "America/Los_Angeles": "Pacific",
+    "America/Anchorage": "Alaska",
+    "America/Juneau": "Alaska",
+    "America/Metlakatla": "Alaska",
+    "America/Nome": "Alaska",
+    "America/Sitka": "Alaska",
+    "America/Yakutat": "Alaska",
+    "Pacific/Honolulu": "Hawaii",
+    "America/Adak": "Hawaii-Aleutian",
+}
 
 
 def connect():
@@ -51,6 +89,10 @@ def connect():
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_views_day ON views(day)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_views_vid_ts ON views(vid_hash, ts)")
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(views)")}
+    for name in PLACE_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE views ADD COLUMN {name} TEXT")
     return conn
 
 
@@ -65,11 +107,74 @@ def clean_referrer(value):
     return value[:300]
 
 
-def record(path, vid, referrer):
+def client_ip(headers):
+    for name in ("Fly-Client-IP", "X-Forwarded-For"):
+        raw = headers.get(name, "")
+        if not raw:
+            continue
+        candidate = raw.split(",")[0].strip()
+        try:
+            address = ipaddress.ip_address(candidate)
+        except ValueError:
+            continue
+        if address.is_global:
+            return candidate
+    return ""
+
+
+def geo_reader():
+    global _geo_reader
+    if _geo_reader is not None or not os.path.exists(GEO_DB):
+        return _geo_reader
+    with _geo_lock:
+        if _geo_reader is None and os.path.exists(GEO_DB):
+            import maxminddb
+
+            _geo_reader = maxminddb.open_database(GEO_DB)
+    return _geo_reader
+
+
+def english_name(node):
+    if not isinstance(node, dict):
+        return ""
+    names = node.get("names")
+    if isinstance(names, dict):
+        return str(names.get("en") or "")[:80]
+    return ""
+
+
+def locate(ip):
+    blank = ("", "", "", "")
+    if not ip:
+        return blank
+    try:
+        reader = geo_reader()
+        if reader is None:
+            return blank
+        record = reader.get(ip) or {}
+        city = english_name(record.get("city"))
+        subdivisions = record.get("subdivisions") or []
+        region = english_name(subdivisions[0]) if subdivisions else ""
+        country = english_name(record.get("country"))
+        location = record.get("location") or {}
+        latitude = location.get("latitude")
+        longitude = location.get("longitude")
+        zone = ""
+        if latitude is not None and longitude is not None:
+            import tzfpy
+
+            zone = tzfpy.get_tz(lng=float(longitude), lat=float(latitude)) or ""
+        return (city, region, country, zone[:80])
+    except Exception:
+        return blank
+
+
+def record(path, vid, referrer, place):
     now = datetime.now(ET)
     vid_hash = hashlib.sha256(vid.encode()).hexdigest()
     ts = int(now.timestamp())
     hour_ago = ts - 3600
+    city, region, country, zone = place
     with _db_lock:
         conn = connect()
         try:
@@ -80,8 +185,22 @@ def record(path, vid, referrer):
             if recent >= 60:
                 return
             conn.execute(
-                "INSERT INTO views (ts, day, path, vid_hash, referrer) VALUES (?, ?, ?, ?, ?)",
-                (ts, now.date().isoformat(), path, vid_hash, referrer or None),
+                """
+                INSERT INTO views (
+                    ts, day, path, vid_hash, referrer, city, region, country, timezone
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    now.date().isoformat(),
+                    path,
+                    vid_hash,
+                    referrer or None,
+                    city,
+                    region,
+                    country,
+                    zone,
+                ),
             )
             conn.commit()
         finally:
@@ -132,14 +251,26 @@ def summary():
             ).fetchall()
             visits = conn.execute(
                 """
-                SELECT ts, path, vid_hash, referrer
+                SELECT ts, path, vid_hash, referrer, city, region, country, timezone
                 FROM views
                 ORDER BY ts ASC
                 """
             ).fetchall()
+            places = conn.execute(
+                """
+                SELECT city, region, country, timezone, COUNT(*), COUNT(DISTINCT vid_hash)
+                FROM views
+                WHERE day >= ?
+                  AND COALESCE(city, '') || COALESCE(region, '') || COALESCE(country, '') != ''
+                GROUP BY city, region, country, timezone
+                ORDER BY COUNT(*) DESC
+                LIMIT 12
+                """,
+                (windows["Last 14 days"],),
+            ).fetchall()
         finally:
             conn.close()
-    return cards, days, pages, visits
+    return cards, days, pages, visits, places
 
 
 def browser_name(index):
@@ -189,18 +320,44 @@ def esc(value):
     )
 
 
+def timezone_label(zone):
+    if not zone:
+        return ""
+    nickname = ZONE_NAMES.get(zone)
+    if nickname:
+        return f"{nickname} · {zone}"
+    return zone
+
+
+def place_label(city, region, country):
+    parts = [part for part in (city, region) if part]
+    if country and (country != "United States" or not parts):
+        parts.append(country)
+    return ", ".join(parts)
+
+
 def page():
-    cards, days, pages, visits = summary()
+    cards, days, pages, visits, places = summary()
     first_seen = {}
-    for _, _, vid_hash, _ in visits:
+    for row in visits:
+        vid_hash = row[2]
         if vid_hash not in first_seen:
             first_seen[vid_hash] = len(first_seen)
     recent = []
-    for ts, path, vid_hash, referrer in reversed(visits[-100:]):
+    for ts, path, vid_hash, referrer, city, region, country, zone in reversed(visits[-100:]):
         moment = datetime.fromtimestamp(ts, ET)
         hour = moment.strftime("%I").lstrip("0")
         when = f"{moment.strftime('%a, %b')} {moment.day}, {hour}:{moment.strftime('%M')}{moment.strftime('%p').lower()}"
-        recent.append((when, browser_name(first_seen[vid_hash]), source_label(referrer), path))
+        recent.append(
+            (
+                when,
+                browser_name(first_seen[vid_hash]),
+                source_label(referrer),
+                path,
+                place_label(city or "", region or "", country or ""),
+                timezone_label(zone or ""),
+            )
+        )
     card_html = "".join(
         f"<section><h2>{esc(label)}</h2><p><strong>{views}</strong> page views</p>"
         f"<p><strong>{visitors}</strong> visitors</p></section>"
@@ -215,9 +372,15 @@ def page():
         for path, views, visitors in pages
     ) or "<tr><td colspan='3'>No visits yet.</td></tr>"
     visit_rows = "".join(
-        f"<tr><td>{esc(when)}</td><td>{esc(browser)}</td><td>{esc(source)}</td><td>{esc(path)}</td></tr>"
-        for when, browser, source, path in recent
-    ) or "<tr><td colspan='4'>No visits yet.</td></tr>"
+        f"<tr><td>{esc(when)}</td><td>{esc(browser)}</td><td>{esc(source)}</td><td>{esc(path)}</td>"
+        f"<td>{esc(place) or '—'}</td><td>{esc(zone) or '—'}</td></tr>"
+        for when, browser, source, path, place, zone in recent
+    ) or "<tr><td colspan='6'>No visits yet.</td></tr>"
+    place_rows = "".join(
+        f"<tr><td>{esc(place_label(city or '', region or '', country or ''))}</td>"
+        f"<td>{esc(timezone_label(zone or '')) or '—'}</td><td>{views}</td><td>{visitors}</td></tr>"
+        for city, region, country, zone, views, visitors in places
+    ) or "<tr><td colspan='4'>No location yet. This fills in as new visits arrive.</td></tr>"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -227,7 +390,7 @@ def page():
   <title>Wine Babe visitors</title>
   <style>
     body {{ margin: 0; font: 16px/1.45 Georgia, serif; background: #f3ebe3; color: #241c16; }}
-    main {{ width: min(46rem, calc(100% - 2rem)); margin: 2rem auto 3rem; }}
+    main {{ width: min(72rem, calc(100% - 2rem)); margin: 2rem auto 3rem; }}
     h1 {{ font-weight: 600; font-size: 2rem; margin: 0 0 0.4rem; }}
     .note {{ color: #6d6258; margin: 0 0 1.5rem; }}
     .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.8rem; }}
@@ -243,7 +406,7 @@ def page():
 <body>
   <main>
     <h1>Wine Babe visitors</h1>
-    <p class="note">Times are Eastern. The same browser keeps the same letter. Direct means they opened the site themselves. This does not show IP addresses.</p>
+    <p class="note">Times in the first table are Eastern. City, state, and time zone are estimated from the visitor’s internet connection, and older visits do not have one. The same browser keeps the same letter. Direct means they opened the site themselves. IP addresses are not stored. Location data by <a href="https://db-ip.com">DB-IP</a>.</p>
     <div class="cards">{card_html}</div>
     <h3>Last 14 days</h3>
     <table>
@@ -257,10 +420,17 @@ def page():
       <tbody>{page_rows}</tbody>
     </table>
     </div>
+    <h3>Where they are, last 14 days</h3>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Place</th><th>Time zone</th><th>Page views</th><th>Visitors</th></tr></thead>
+      <tbody>{place_rows}</tbody>
+    </table>
+    </div>
     <h3>Where they came from</h3>
     <div class="table-wrap">
     <table>
-      <thead><tr><th>Time</th><th>Browser</th><th>Came from</th><th>Page</th></tr></thead>
+      <thead><tr><th>Time</th><th>Browser</th><th>Came from</th><th>Page</th><th>Place</th><th>Time zone</th></tr></thead>
       <tbody>{visit_rows}</tbody>
     </table>
     </div>
@@ -338,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204)
             return
         try:
-            record(path, vid, clean_referrer(payload.get("ref")))
+            record(path, vid, clean_referrer(payload.get("ref")), locate(client_ip(self.headers)))
         except sqlite3.Error:
             pass
         self._send(204)
