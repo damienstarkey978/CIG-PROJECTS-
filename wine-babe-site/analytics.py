@@ -26,9 +26,11 @@ STATS_USER = os.environ.get("STATS_USER", "winebabe")
 STATS_PASSWORD = os.environ.get("STATS_PASSWORD", "")
 HOST = "127.0.0.1"
 PORT = 8081
-PLACE_COLUMNS = ("city", "region", "country", "timezone")
+PLACE_COLUMNS = ("city", "region", "country", "timezone", "section")
+SESSION_GAP = 30 * 60
 
 PATH_RE = re.compile(r"^/[A-Za-z0-9/_.-]{0,180}$")
+SECTION_RE = re.compile(r"^[A-Za-z0-9_-]{0,40}$")
 VID_RE = re.compile(r"^[A-Za-z0-9-]{8,80}$")
 
 _db_lock = threading.Lock()
@@ -169,7 +171,40 @@ def locate(ip):
         return blank
 
 
-def record(path, vid, referrer, place):
+def clean_path(path):
+    if path == "/index.html":
+        return "/"
+    if len(path) > 1 and path.endswith("/"):
+        return path[:-1]
+    return path
+
+
+def page_name(path, section):
+    path = clean_path(path or "/")
+    section = section or ""
+    if section == "top":
+        section = ""
+    names = {
+        ("/", ""): "Home",
+        ("/", "story"): "Our story",
+        ("/", "wines"): "Wines",
+        ("/", "why"): "Why Wine Babe",
+        ("/", "gifting"): "Babe Boutique",
+        ("/", "club"): "Wine Babe Club",
+        ("/", "terms"): "Terms",
+        ("/scanner", ""): "Wine Babe Scanner",
+    }
+    named = names.get((path, section))
+    if named:
+        return named
+    if section:
+        return section.replace("-", " ").replace("_", " ").title()
+    if path == "/":
+        return "Home"
+    return path
+
+
+def record(path, vid, referrer, place, section):
     now = datetime.now(ET)
     vid_hash = hashlib.sha256(vid.encode()).hexdigest()
     ts = int(now.timestamp())
@@ -187,8 +222,8 @@ def record(path, vid, referrer, place):
             conn.execute(
                 """
                 INSERT INTO views (
-                    ts, day, path, vid_hash, referrer, city, region, country, timezone
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ts, day, path, vid_hash, referrer, city, region, country, timezone, section
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ts,
@@ -200,6 +235,7 @@ def record(path, vid, referrer, place):
                     region,
                     country,
                     zone,
+                    section,
                 ),
             )
             conn.commit()
@@ -223,7 +259,8 @@ def summary():
                 row = conn.execute(
                     """
                     SELECT COUNT(*), COUNT(DISTINCT vid_hash)
-                    FROM views WHERE day >= ?
+                    FROM views
+                    WHERE day >= ? AND COALESCE(section, '') = ''
                     """,
                     (start,),
                 ).fetchone()
@@ -232,7 +269,7 @@ def summary():
                 """
                 SELECT day, COUNT(*), COUNT(DISTINCT vid_hash)
                 FROM views
-                WHERE day >= ?
+                WHERE day >= ? AND COALESCE(section, '') = ''
                 GROUP BY day
                 ORDER BY day DESC
                 """,
@@ -240,20 +277,21 @@ def summary():
             ).fetchall()
             pages = conn.execute(
                 """
-                SELECT path, COUNT(*), COUNT(DISTINCT vid_hash)
+                SELECT path, COALESCE(section, ''), COUNT(*), COUNT(DISTINCT vid_hash)
                 FROM views
                 WHERE day >= ?
-                GROUP BY path
+                GROUP BY path, COALESCE(section, '')
                 ORDER BY COUNT(*) DESC
-                LIMIT 12
+                LIMIT 16
                 """,
                 (windows["Last 14 days"],),
             ).fetchall()
             visits = conn.execute(
                 """
-                SELECT ts, path, vid_hash, referrer, city, region, country, timezone
+                SELECT ts, path, vid_hash, referrer, city, region, country, timezone,
+                       COALESCE(section, '')
                 FROM views
-                ORDER BY ts ASC
+                ORDER BY ts ASC, id ASC
                 """
             ).fetchall()
             places = conn.execute(
@@ -261,6 +299,7 @@ def summary():
                 SELECT city, region, country, timezone, COUNT(*), COUNT(DISTINCT vid_hash)
                 FROM views
                 WHERE day >= ?
+                  AND COALESCE(section, '') = ''
                   AND COALESCE(city, '') || COALESCE(region, '') || COALESCE(country, '') != ''
                 GROUP BY city, region, country, timezone
                 ORDER BY COUNT(*) DESC
@@ -336,6 +375,38 @@ def place_label(city, region, country):
     return ", ".join(parts)
 
 
+def group_visits(visits):
+    sessions = []
+    current = None
+    for ts, path, vid_hash, referrer, city, region, country, zone, section in visits:
+        if current is None or current["vid"] != vid_hash or ts - current["last"] > SESSION_GAP:
+            current = {
+                "vid": vid_hash,
+                "start": ts,
+                "last": ts,
+                "referrer": referrer or "",
+                "city": city or "",
+                "region": region or "",
+                "country": country or "",
+                "zone": zone or "",
+                "pages": [],
+            }
+            sessions.append(current)
+        else:
+            current["last"] = ts
+            if not current["referrer"] and referrer:
+                current["referrer"] = referrer
+            if not current["city"] and city:
+                current["city"] = city
+                current["region"] = region or ""
+                current["country"] = country or ""
+                current["zone"] = zone or ""
+        name = page_name(path, section)
+        if not current["pages"] or current["pages"][-1] != name:
+            current["pages"].append(name)
+    return sessions
+
+
 def page():
     cards, days, pages, visits, places = summary()
     first_seen = {}
@@ -344,18 +415,18 @@ def page():
         if vid_hash not in first_seen:
             first_seen[vid_hash] = len(first_seen)
     recent = []
-    for ts, path, vid_hash, referrer, city, region, country, zone in reversed(visits[-100:]):
-        moment = datetime.fromtimestamp(ts, ET)
+    for session in reversed(group_visits(visits)[-40:]):
+        moment = datetime.fromtimestamp(session["start"], ET)
         hour = moment.strftime("%I").lstrip("0")
         when = f"{moment.strftime('%a, %b')} {moment.day}, {hour}:{moment.strftime('%M')}{moment.strftime('%p').lower()}"
         recent.append(
             (
                 when,
-                browser_name(first_seen[vid_hash]),
-                source_label(referrer),
-                path,
-                place_label(city or "", region or "", country or ""),
-                timezone_label(zone or ""),
+                browser_name(first_seen[session["vid"]]),
+                source_label(session["referrer"]),
+                " → ".join(session["pages"]),
+                place_label(session["city"], session["region"], session["country"]),
+                timezone_label(session["zone"]),
             )
         )
     card_html = "".join(
@@ -368,13 +439,13 @@ def page():
         for day, views, visitors in days
     ) or "<tr><td colspan='3'>No visits yet.</td></tr>"
     page_rows = "".join(
-        f"<tr><td>{esc(path)}</td><td>{views}</td><td>{visitors}</td></tr>"
-        for path, views, visitors in pages
+        f"<tr><td>{esc(page_name(path, section))}</td><td>{views}</td><td>{visitors}</td></tr>"
+        for path, section, views, visitors in pages
     ) or "<tr><td colspan='3'>No visits yet.</td></tr>"
     visit_rows = "".join(
-        f"<tr><td>{esc(when)}</td><td>{esc(browser)}</td><td>{esc(source)}</td><td>{esc(path)}</td>"
+        f"<tr><td>{esc(when)}</td><td>{esc(browser)}</td><td>{esc(source)}</td><td class=\"pages\">{esc(opened)}</td>"
         f"<td>{esc(place) or '—'}</td><td>{esc(zone) or '—'}</td></tr>"
-        for when, browser, source, path, place, zone in recent
+        for when, browser, source, opened, place, zone in recent
     ) or "<tr><td colspan='6'>No visits yet.</td></tr>"
     place_rows = "".join(
         f"<tr><td>{esc(place_label(city or '', region or '', country or ''))}</td>"
@@ -400,20 +471,21 @@ def page():
     .table-wrap {{ overflow-x: auto; }}
     table {{ width: 100%; border-collapse: collapse; background: #fffaf6; margin-top: 0.6rem; }}
     th, td {{ text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid #eadfd4; white-space: nowrap; }}
+    td.pages {{ white-space: normal; min-width: 16rem; }}
     h3 {{ margin: 1.6rem 0 0.2rem; }}
   </style>
 </head>
 <body>
   <main>
     <h1>Wine Babe visitors</h1>
-    <p class="note">Times in the first table are Eastern. City, state, and time zone are estimated from the visitor’s internet connection, and older visits do not have one. The same browser keeps the same letter. Direct means they opened the site themselves. IP addresses are not stored. Location data by <a href="https://db-ip.com">DB-IP</a>.</p>
+    <p class="note">Times in the first table are Eastern. The counts above are full page loads. Pages opened also includes sections they scrolled to, such as Wines and Babe Boutique. A visit is one run of activity, and a gap of 30 minutes starts another. City, state, and time zone are estimated from the visitor’s internet connection, and older visits do not have one. The same browser keeps the same letter. Direct means they opened the site themselves. IP addresses are not stored. Location data by <a href="https://db-ip.com">DB-IP</a>.</p>
     <div class="cards">{card_html}</div>
     <h3>Last 14 days</h3>
     <table>
       <thead><tr><th>Day</th><th>Page views</th><th>Visitors</th></tr></thead>
       <tbody>{day_rows}</tbody>
     </table>
-    <h3>Pages, last 14 days</h3>
+    <h3>Pages opened, last 14 days</h3>
     <div class="table-wrap">
     <table>
       <thead><tr><th>Page</th><th>Page views</th><th>Visitors</th></tr></thead>
@@ -430,7 +502,7 @@ def page():
     <h3>Where they came from</h3>
     <div class="table-wrap">
     <table>
-      <thead><tr><th>Time</th><th>Browser</th><th>Came from</th><th>Page</th><th>Place</th><th>Time zone</th></tr></thead>
+      <thead><tr><th>Time</th><th>Browser</th><th>Came from</th><th>Pages opened</th><th>Place</th><th>Time zone</th></tr></thead>
       <tbody>{visit_rows}</tbody>
     </table>
     </div>
@@ -501,14 +573,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = payload.get("path")
         vid = payload.get("vid")
+        section = payload.get("section") or ""
         if not isinstance(path, str) or not PATH_RE.match(path) or path.startswith("/stats"):
+            self._send(204)
+            return
+        if not isinstance(section, str) or not SECTION_RE.match(section):
             self._send(204)
             return
         if not isinstance(vid, str) or not VID_RE.match(vid):
             self._send(204)
             return
+        if section == "top":
+            section = ""
         try:
-            record(path, vid, clean_referrer(payload.get("ref")), locate(client_ip(self.headers)))
+            record(
+                clean_path(path),
+                vid,
+                clean_referrer(payload.get("ref")),
+                locate(client_ip(self.headers)),
+                section,
+            )
         except sqlite3.Error:
             pass
         self._send(204)
