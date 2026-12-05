@@ -27,7 +27,11 @@ def main():
     last_error = None
     for url in month_urls():
         try:
-            with urllib.request.urlopen(url, timeout=120) as response:
+            request = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
                 DEST.write_bytes(gzip.decompress(response.read()))
             break
         except Exception as exc:
