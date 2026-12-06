@@ -1397,7 +1397,7 @@ const EU_FACTS_SCHEMA = {
 const EU_READ_SYSTEM = `You read a wine's EU ingredient and nutrition declaration (an e-label, winery page, tech sheet or a shop page repeating it) for the Wine Babe app.
 Use only the page text given, and only figures for this exact wine. If several pages are given, use the most authoritative one that has a sugar figure (e-label, then winery, then distributor, then shop) and report its url as source_url.
 Sugar terms: Italian "zuccheri", "di cui zuccheri", "zuccheri residui"; French "sucres", "dont sucres", "sucres résiduels"; German "Zucker", "davon Zucker", "Restzucker"; Spanish "azúcares", "de los cuales azúcares"; English "sugars", "of which sugars", "residual sugar". Carbohydrates: carboidrati, glucides, Kohlenhydrate, hidratos de carbono.
-Nutrition panels are per 100 ml (blocks titled e.g. "Allergens & Nutrition", "Nutritional information per 100 ml", "Nährwertangaben", "Valori nutrizionali", "Déclaration nutritionnelle"). sugars_100ml: the "of which sugars" figure per 100 ml (sugars_kind "total_sugars"); if the page only gives residual sugar in g/L, divide by 10 and use sugars_kind "residual_sugar". "<0.5 g" means 0.4. sugars_original: the value and unit exactly as printed (e.g. "0,4 g / 100 ml", "<0.5 g", "3 g/l zuccheri residui"). Energy in kcal (kJ / 4.184 if only kJ).
+Nutrition panels are per 100 ml (blocks titled e.g. "Allergens & Nutrition", "Nutritional information per 100 ml", "Nährwertangaben", "Valori nutrizionali", "Déclaration nutritionnelle"). sugars_100ml: the "of which sugars" figure per 100 ml (sugars_kind "total_sugars"); if the page only gives residual sugar in g/L, divide by 10 and use sugars_kind "residual_sugar". A figure per bottle ("Sugar content: 11g/750ML") is grams divided by 7.5 per 100 ml (11 g / 750 ml = 1.47 g per 100 ml); never read it as g/L. When the winery's own page and a shop give different figures, use the winery's. "<0.5 g" means 0.4. sugars_original: the value and unit exactly as printed (e.g. "0,4 g / 100 ml", "<0.5 g", "3 g/l zuccheri residui"). Energy in kcal (kJ / 4.184 if only kJ).
 Ingredients in the order listed, translated to plain English, keeping the category (e.g. "Grapes", "Rectified concentrated grape must", "Acidity regulator: tartaric acid", "Preservative: sulphites"). Allergens as declared, including lines like "Allergens: contains sulphites" or "Contiene solfiti" (→ "Sulphites").
 vintage: the vintage shown on the source for this wine, else "". bottle_size as shown (e.g. "0.75 l"), else "". energy_original and carbs_original: exactly as printed (e.g. "311 kJ / 74 kcal", "1,3 g"). Carbohydrates and sugars are different figures: never copy one into the other. Total sugars and residual sugar are different unless the source says so.
 is_official_elabel: true only for the producer's official nutritional e-label page (often on an e-label platform, reached from the bottle's QR code), not a shop or a tech sheet.
@@ -3187,7 +3187,7 @@ This run follows what is printed on the bottle: the barcode number and the compa
         n.residual_sugar_g_l = null;
         n.sugar_below_g_l = Math.max(eu.sugars_100ml, 0.5) * 10;
       } else {
-        n.residual_sugar_g_l = Math.round(eu.sugars_100ml * 100) / 10;
+        n.residual_sugar_g_l = Math.round(eu.sugars_100ml * 1000) / 100;
       }
       n.source = evidence === "third_party" ? "third_party" : "winery";
       best.sugar_under_1g = { ...euBase, id: "sugar_under_1g", status: Math.round(per5 * 10) / 10 <= 1 ? "pass" : "fail", evidence,
