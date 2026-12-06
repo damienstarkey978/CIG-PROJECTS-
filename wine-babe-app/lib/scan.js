@@ -340,7 +340,7 @@ ${itemList(TECH_IDS)}`;
 const SEALS_NOTE = 'Look at the WHOLE page as a person would, not only the typed text: seals, logos, icons and badges anywhere on the sheet (usually at the bottom or in the margins) count as printed statements. A vegan logo is a vegan claim; an organic leaf or "Certificato Biologico" is an organic certification; "Senza Solfiti Aggiunti / No Added Sulfites / Sans Sulfites Ajoutés" means no added sulfites; also gluten free, non GMO and sustainability seals. Quote the seal wording in the detail.';
 const sheetPrompt = (w) => `You read a wine's attached technical sheet for the Wine Babe app. Wine: ${wineLine(w)}.
 Use only the attached sheet. ${SEALS_NOTE} Read every line: residual sugar, ABV, total and free SO2, pH, acidity, GMO, allergens, vegan, fining, yeast, dosage, harvest, vineyard, grapes, origin.
-Residual sugar may be labelled "sugars", "sugars (glucose + fructose)", "residual sugar", "RS", "zuccheri", "zuccheri residui", "sucres résiduels", "azúcar residual", "Restzucker". It may be given in g/L or as a percent (0.3% = 3 g/L).
+Residual sugar may be labelled "sugars", "sugars (glucose + fructose)", "residual sugar", "RS", "zuccheri", "zuccheri residui", "sucres résiduels", "azúcar residual", "Restzucker". It may be given in g/L, as a percent (0.3% = 3 g/L), or per bottle ("SUGAR CONTENT: 11g/750ML" = 11 / 0.75 = 14.7 g/L; per 100 ml x 10): convert to g/L and quote the printed wording in the detail.
 For ANY range (sugar 2 - 3 g/L, SO2 130 - 145 mg/L), use the highest value and quote the range in the detail. Labels and values may be listed in separate blocks in the same order; match them by position.
 If the sheet is for a sister wine of the same producer, use scope "related_wine" and say which wine.
 Nutrition per 5 oz (148 ml): if calories or carbs are not printed, calculate them (alcohol g = 148 x ABV/100 x 0.789 x 7 kcal; carbs ~ sugar g + 0.5; sugar g = residual sugar g/L x 0.148) and mark those checks "estimate". Leave numbers null rather than invent them. nutrition.source = evidence behind the sugar number ("lab" when the sheet gives it).
@@ -796,7 +796,12 @@ function rankPdfs(links, wine, siteUrl) {
       const fileWords = [...words];
       const near = (w) => words.has(w) || (w.length >= 4 && fileWords.some((f) => f.length >= 4 && (w.startsWith(f) || f.startsWith(w))));
       const matched = nameWords.filter(near).length;
-      const missingStyle = requiredStyle.filter((w) => !words.has(w)).length;
+      // Plain Brut is the default sparkling style and file names often leave it out
+      // ("Prosecco_Superiore.pdf"): it only counts as missing when the file names another
+      // dosage (Extra Dry, Nature, Demi Sec...), which would make it a different wine.
+      const OTHER_DOSAGE = ["nature", "extra", "dry", "sec", "demi", "doux", "dosaggio", "zero", "pas", "dose", "sweet"];
+      const fileOtherDosage = OTHER_DOSAGE.some((w) => words.has(w));
+      const missingStyle = requiredStyle.filter((w) => !words.has(w) && !(w === "brut" && !fileOtherDosage && requiredStyle.every((x) => x === "brut" || words.has(x)))).length;
       const conflicts = STYLE_WORDS.filter((w) => words.has(w) && !allowedStyle.has(w)).length;
       let score = matched * 1.5 - (nameWords.length - matched) * 0.5 - conflicts * 2;
       // The organic bottling and the regular one are different wines with different sheets.
