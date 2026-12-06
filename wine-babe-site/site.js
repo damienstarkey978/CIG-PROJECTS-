@@ -10,6 +10,9 @@ try {
     localStorage.setItem(key, vid);
   }
   const sent = new Set();
+  const totals = {};
+  let active = null;
+  const automated = navigator.webdriver === true;
 
   function cleanPath(pathname) {
     let path = pathname || "/";
@@ -18,18 +21,13 @@ try {
     return path;
   }
 
-  function send(path, section) {
+  function cleanSection(section) {
     section = (section || "").replace(/^#/, "");
-    if (section === "top") section = "";
-    const mark = `${path}#${section}`;
-    if (sent.has(mark)) return;
-    sent.add(mark);
-    const payload = JSON.stringify({
-      path,
-      section,
-      ref: (document.referrer || "").slice(0, 300),
-      vid,
-    });
+    return section === "top" ? "" : section;
+  }
+
+  function post(body) {
+    const payload = JSON.stringify(body);
     const blob = new Blob([payload], { type: "application/json" });
     if (!navigator.sendBeacon?.("/collect", blob)) {
       fetch("/collect", {
@@ -41,32 +39,79 @@ try {
     }
   }
 
+  function sendOpen(path, section) {
+    const mark = `${path}#${section}`;
+    if (sent.has(mark)) return;
+    sent.add(mark);
+    post({
+      path,
+      section,
+      ref: (document.referrer || "").slice(0, 300),
+      vid,
+      auto: automated,
+    });
+  }
+
+  function flush() {
+    if (!active?.start) return;
+    const extra = Math.round((Date.now() - active.start) / 1000);
+    active.start = Date.now();
+    if (extra < 1) return;
+    const mark = `${active.path}#${active.section}`;
+    totals[mark] = Math.min(1800, (totals[mark] || 0) + extra);
+    post({
+      type: "dwell",
+      path: active.path,
+      section: active.section,
+      seconds: totals[mark],
+      vid,
+    });
+  }
+
+  function focus(path, section) {
+    section = cleanSection(section);
+    if (active && active.path === path && active.section === section) return;
+    flush();
+    sendOpen(path, section);
+    active = { path, section, start: document.visibilityState === "hidden" ? 0 : Date.now() };
+  }
+
+  function visiblePx(section) {
+    const rect = section.getBoundingClientRect();
+    const view = window.innerHeight || 800;
+    return Math.min(rect.bottom, view) - Math.max(rect.top, 0);
+  }
+
   const path = cleanPath(location.pathname);
-  const opening = location.hash.replace(/^#/, "");
-  send(path, "");
-  if (opening && opening !== "top") send(path, opening);
+  const opening = cleanSection(location.hash);
+  if (opening) sendOpen(path, "");
+  focus(path, opening);
 
   window.addEventListener("hashchange", () => {
-    const next = location.hash.replace(/^#/, "");
-    if (next && next !== "top") send(cleanPath(location.pathname), next);
+    const next = cleanSection(location.hash);
+    if (next) focus(cleanPath(location.pathname), next);
   });
 
-  const sections = document.querySelectorAll("main section[id]");
+  const sections = [...document.querySelectorAll("main section[id]")].filter(
+    (section) => section.id && section.id !== "top"
+  );
   if (sections.length) {
-    function sectionInView(section) {
-      const rect = section.getBoundingClientRect();
-      const view = window.innerHeight || 800;
-      const visible = Math.min(rect.bottom, view) - Math.max(rect.top, 0);
-      if (visible <= 0) return false;
-      return visible >= 240 || visible >= Math.min(rect.height, view) * 0.35;
-    }
-
     function scanSections() {
-      const path = cleanPath(location.pathname);
+      let best = null;
+      let bestVisible = 0;
       sections.forEach((section) => {
-        if (!section.id || section.id === "top") return;
-        if (sectionInView(section)) send(path, section.id);
+        const visible = visiblePx(section);
+        if (visible > bestVisible) {
+          bestVisible = visible;
+          best = section;
+        }
       });
+      if (!best || bestVisible < 240) return;
+      const currentVisible = active?.section
+        ? visiblePx(document.getElementById(active.section) || best)
+        : 0;
+      if (active?.section && bestVisible < currentVisible + 120) return;
+      focus(cleanPath(location.pathname), best.id);
     }
 
     let ticking = false;
@@ -84,6 +129,16 @@ try {
     );
     scanSections();
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      flush();
+      if (active) active.start = 0;
+    } else if (active) {
+      active.start = Date.now();
+    }
+  });
+  window.addEventListener("pagehide", () => flush());
 } catch {
   // Counting should never affect the page.
 }
