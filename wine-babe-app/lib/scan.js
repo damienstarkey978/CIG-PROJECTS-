@@ -1751,28 +1751,38 @@ const SKIP_RESULT_HOSTS = /(^|\.)(facebook|instagram|pinterest|twitter|x|tiktok|
 const KEYWORD_RE = /vegan|animal|organic|biolog|non[\s-]?gmo|\bgmo\b|\bogm\b|sulphite|sulfite|\bso2\b|ingredient|contains|sugar|calorie|kcal|carb|abv|alcohol|% ?vol|harvest|hand[\s-]?pick|sustainab|certif|ccof|usda|demeter|gluten|fining|fined|residual|regenerat|b corp|climate|dry[\s-]farm|flavou?r|additive|no added/i;
 
 let serpFails = [];
+let serpRescued = [];
 async function serpSearch(query) {
   if (!HAS_UNLOCKER) return [];
-  // The search service locks an address for a minute after it fails once, so
-  // every try uses a slightly different address for the same search.
-  const variants = ["", "&num=10", "&pws=0", "&num=10&pws=0&filter=0"];
-  const nonce = Math.floor(Math.random() * 3);
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const url = `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=en&gl=us${variants[(attempt + nonce) % variants.length]}&brd_json=1`;
-    if (attempt) await new Promise((r) => setTimeout(r, 400 * attempt));
-    const buf = await unlockedFetch(url, 15000);
-    if (!buf) { serpFails.push(`a${attempt} no reply (${unlockerLastError})`); continue; }
+  // A dedicated search zone (BRIGHTDATA_SERP_ZONE) is used when the account has one; it is built for this.
+  const zoneExtra = process.env.BRIGHTDATA_SERP_ZONE ? { zone: process.env.BRIGHTDATA_SERP_ZONE } : {};
+  const parse = (buf, tag) => {
     try {
       const d = JSON.parse(buf.toString("utf8"));
-      // A real answer with no results (a narrow filetype or site search) is final.
-      if (d.general && Number(d.general.results_cnt) === 0 && !(Array.isArray(d.organic) && d.organic.length)) return [];
-      if (!(Array.isArray(d.organic) && d.organic.length)) serpFails.push(`a${attempt} ${buf.length}b keys ${Object.keys(d).slice(0, 8).join(",")} ${JSON.stringify(d.general || d.error || "").slice(0, 120)}`);
       if (Array.isArray(d.organic) && d.organic.length) {
         return d.organic.filter((r) => r && typeof r.link === "string").map((r, i) => ({
-          rank: i, title: String(r.title || ""), url: r.link, display: String(r.display_link || ""), snippet: String(r.description || ""), source: String(r.source || ""),
+          rank: i, title: String(r.title || ""), url: r.link, display: String(r.display_link || r.link || ""), snippet: String(r.description || ""), source: String(r.source || ""),
         }));
       }
-    } catch { serpFails.push(`a${attempt} ${buf.length}b not json: ${buf.toString("utf8").slice(0, 100).replace(/\s+/g, " ")}`); }
+      // A real answer with no results (a narrow filetype or site search) is final.
+      if (d.general && Number(d.general.results_cnt) === 0) return [];
+      serpFails.push(`${tag} ${buf.length}b keys ${Object.keys(d).slice(0, 6).join(",")}`);
+    } catch { serpFails.push(`${tag} ${buf.length}b: ${buf.toString("utf8").slice(0, 70).replace(/\s+/g, " ")}`); }
+    return null;
+  };
+  // Google first. The service locks a search for a minute after it fails once, so the
+  // second try words the search a little differently; then Bing answers the same search.
+  const tries = [
+    ["g0", `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=en&gl=us&brd_json=1`],
+    ["g1", `https://www.google.com/search?q=${encodeURIComponent(`${query} wine`)}&hl=en&gl=us&pws=0&brd_json=1`],
+    ["bing", `https://www.bing.com/search?q=${encodeURIComponent(query)}&setLang=en-US&cc=US&brd_json=1`],
+  ];
+  for (let a = 0; a < tries.length; a++) {
+    if (a) await new Promise((r) => setTimeout(r, 300));
+    const buf = await unlockedFetch(tries[a][1], 15000, zoneExtra);
+    if (!buf) { serpFails.push(`${tries[a][0]} no reply (${unlockerLastError})`); continue; }
+    const out = parse(buf, tries[a][0]);
+    if (out) { if (a) serpRescued.push(tries[a][0]); return out; }
   }
   return [];
 }
@@ -1885,7 +1895,7 @@ async function gatherEvidence(wine, site, diag) {
     while (nextQ < queries.length) { const i = nextQ++; const [k, q] = queries[i]; results[i] = { k, q, res: await serpSearch(q) }; }
   }));
   diag.push({ name: "serp", ms: Date.now() - t0, outcome: results.map((r) => `${r.k}:${r.res.length}`).join(" ") });
-  if (serpFails.length) { diag.push({ name: "serp-fails", outcome: serpFails.slice(0, 8).join(" | ").slice(0, 900) }); serpFails = []; }
+  if (serpFails.length || serpRescued.length) { diag.push({ name: "serp-fails", outcome: `rescued by ${serpRescued.join(",") || "none"} || ${serpFails.slice(0, 10).join(" | ")}`.slice(0, 900) }); serpFails = []; serpRescued = []; }
 
   const nameWords = norm(wine.name).split(" ").filter((w) => w.length > 2 && !VARIETIES.some((v) => v.split(" ").includes(w)));
   const seen = new Set();
