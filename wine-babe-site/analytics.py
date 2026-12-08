@@ -352,6 +352,7 @@ def page_name(path, section):
         ("/", "club"): "Wine Babe Club",
         ("/", "terms"): "Terms",
         ("/scanner", ""): "Wine Babe Scanner",
+        ("/scanner", "click"): "Clicked Wine Babe Scanner",
     }
     named = names.get((path, section))
     if named:
@@ -486,6 +487,16 @@ def summary():
                 ORDER BY ts ASC, id ASC
                 """
             ).fetchall()
+            clicks = {}
+            for label, start in (("Today", windows["Today"]), ("Last 14 days", windows["Last 14 days"])):
+                clicks[label] = conn.execute(
+                    """
+                    SELECT COUNT(*), COUNT(DISTINCT vid_hash)
+                    FROM views
+                    WHERE day >= ? AND path = '/scanner' AND COALESCE(section, '') = 'click'
+                    """,
+                    (start,),
+                ).fetchone()
             places = conn.execute(
                 """
                 SELECT city, region, country, timezone, COUNT(*), COUNT(DISTINCT vid_hash)
@@ -501,7 +512,7 @@ def summary():
             ).fetchall()
         finally:
             conn.close()
-    return cards, days, pages, visits, places
+    return cards, days, pages, visits, places, clicks
 
 
 def browser_name(index):
@@ -675,7 +686,7 @@ def page_trail(pages):
 
 
 def page():
-    cards, days, pages, visits, places = summary()
+    cards, days, pages, visits, places, clicks = summary()
     first_seen = {}
     for row in visits:
         vid_hash = row[2]
@@ -731,6 +742,8 @@ def page():
         f"<td>{esc(timezone_label(zone or '')) or '—'}</td><td>{views}</td><td>{visitors}</td></tr>"
         for city, region, country, zone, views, visitors in places
     ) or "<tr><td colspan='4'>No location yet. This fills in as new visits arrive.</td></tr>"
+    today_clicks, today_clickers = clicks["Today"]
+    recent_clicks, recent_clickers = clicks["Last 14 days"]
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -773,6 +786,8 @@ def page():
       <tbody>{page_rows}</tbody>
     </table>
     </div>
+    <h3>Wine Babe Scanner link</h3>
+    <p><strong>{today_clicks}</strong> clicks today by <strong>{today_clickers}</strong> visitors. <strong>{recent_clicks}</strong> clicks in the last 14 days by <strong>{recent_clickers}</strong> visitors. A click on the Wine Babe Scanner link is counted here. Opening the scanner page from a bookmark or a search result is listed as Wine Babe Scanner instead.</p>
     <h3>Where they are, last 14 days</h3>
     <div class="table-wrap">
     <table>

@@ -139,6 +139,30 @@ try {
     }
   });
   window.addEventListener("pagehide", () => flush());
+
+  function scannerLink(event) {
+    if (event.type === "click" && event.button !== 0) return;
+    if (event.type === "auxclick" && event.button !== 1) return;
+    const link = event.target.closest?.("a[href]");
+    if (!link) return;
+    let url;
+    try {
+      url = new URL(link.href, location.href);
+    } catch {
+      return;
+    }
+    if (url.origin !== location.origin || cleanPath(url.pathname) !== "/scanner") return;
+    post({
+      path: "/scanner",
+      section: "click",
+      ref: (document.referrer || "").slice(0, 300),
+      vid,
+      auto: automated,
+    });
+  }
+
+  document.addEventListener("click", scannerLink, true);
+  document.addEventListener("auxclick", scannerLink, true);
 } catch {
   // Counting should never affect the page.
 }
