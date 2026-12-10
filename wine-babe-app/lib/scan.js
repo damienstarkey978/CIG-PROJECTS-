@@ -3613,6 +3613,20 @@ This run follows what is printed on the bottle: the barcode number and the compa
   }
   // Everything goes into the brain, merged with what it already knew. A thin
   // entry is stored too, but the next scan researches it again (see step 2).
+  // An organic certification means non GMO (organic rules, USDA and EU, do not allow GMOs).
+  {
+    const VER = ["lab", "certified", "winery", "third_party", "retailer"];
+    const org = (result.checks || []).find((x) => x.id === "organic");
+    const gm = (result.checks || []).find((x) => x.id === "non_gmo");
+    const said = `${org?.detail || ""} ${org?.origin || ""}`;
+    const orgCertified = org && org.status === "pass" && VER.includes(org.evidence)
+      && !/\b(?:not|never|isn'?t|aren'?t|no longer)\b[^.;]{0,25}\bcertified\b|\buncertified\b|\bnot (?:an? )?organic\b/i.test(said)
+      && (org.evidence === "certified" || /certif|usda|made with (100% )?organic grapes|euroleaf|organic leaf|\bAB\b|agriculture biologique|ccof|ecocert|demeter|[A-Z]{2}-BIO-\d|organic seal|control body/i.test(said));
+    const gmKnown = gm && (gm.status === "pass" || gm.status === "fail") && VER.includes(gm.evidence);
+    if (orgCertified && !gmKnown) {
+      result.checks = (result.checks || []).filter((x) => x.id !== "non_gmo").concat({ id: "non_gmo", status: "pass", evidence: org.evidence, scope: org.scope || "this_wine", as_of: org.as_of || "", detail: `Certified organic, and organic rules do not allow GMOs. ${org.detail || ""}`.trim(), source_url: org.source_url || "", origin: org.origin || "" });
+    }
+  }
   // One rule for the sugar verdict, whatever step set it: 1 gram or less per
   // 5 oz, rounded to one decimal the way a label is (1.006 g reads 1.0 g).
   {

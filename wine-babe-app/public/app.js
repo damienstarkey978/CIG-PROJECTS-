@@ -295,7 +295,7 @@
     { id: "certified_organic", from: "organic", short: "organic certification", name: "Organic Certification Status",
       rule: "Certified Organic: an organic certification (USDA Organic, EU organic leaf, AB, CCOF, a control body code on the bottle, or a named certifier). Not Certified Organic: a source says the wine or winery is not certified organic. Documented organic practices without a certificate are Not Verified here." },
     { id: "hand_harvested", short: "hand harvest", name: "Hand harvested grapes", rule: "Pass: the producer states the grapes are picked by hand. Manual harvest (harvested manually, vendemmia manuale, vendange manuelle) is the same thing." },
-    { id: "non_gmo", short: "non GMO", name: "Non GMO", rule: "Pass: the producer, the label or a certifier states non GMO (e.g. NO OGM on the tech sheet)." },
+    { id: "non_gmo", short: "non GMO", name: "Non GMO", rule: "Pass: the producer, the label or a certifier states non GMO (e.g. NO OGM on the tech sheet), or the wine has an organic certification (organic rules do not allow GMOs)." },
   ];
 
   // A verified source that says the opposite ("not vegan", "we are not
@@ -336,6 +336,14 @@
         const certified = !notCertified && isVerified(c) && c.status === "pass" && (c.evidence === "certified" || ORG_CERT_RE.test(said));
         state = certified ? "pass" : notCertified || (isVerified(c) && c.status === "fail") ? "fail" : "unverified";
         basis = certified || state === "fail" ? c.detail : isVerified(c) && c.status === "pass" ? "Organic practices documented, but no organic certificate found." : c?.detail || "No organic certification found.";
+      } else if (s.id === "non_gmo") {
+        // An organic certification means non GMO: organic rules (USDA, EU) do not allow GMOs.
+        const org = byId.organic;
+        const said = `${org?.detail || ""} ${org?.origin || ""}`;
+        const orgCertified = isVerified(org) && org.status === "pass" && !NOT_CERTIFIED_RE.test(said) && (org.evidence === "certified" || ORG_CERT_RE.test(said));
+        if (isVerified(c)) { state = c.status; basis = c.detail || ""; }
+        else if (orgCertified) { c = org; state = "pass"; basis = `Certified organic, and organic rules do not allow GMOs. ${org.detail || ""}`; }
+        else { state = "unverified"; basis = c?.detail || ""; }
       } else if (s.id === "vegan") {
         const notVegan = isVerified(c) && NOT_VEGAN_RE.test(`${c.detail || ""}`);
         state = notVegan ? "fail" : isVerified(c) ? c.status : "unverified";
