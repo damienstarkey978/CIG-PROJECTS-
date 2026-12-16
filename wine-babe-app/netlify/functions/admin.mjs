@@ -54,9 +54,9 @@ function page(feedback, costs, users = []) {
   const c = costSummary(costs);
   const fb = feedback.slice(0, 300).map((e) => `<tr><td>${when(e.at)}</td><td>${esc(e.type)}</td><td class="t">${esc(e.text)}</td><td>${esc(e.name)}<br>${esc(e.email)}</td><td>${esc(e.appVersion)}<br>${esc(e.platform)}</td><td>${e.emailed?.ok ? "sent" : esc(e.emailed?.reason || "")}</td></tr>`).join("");
   const cs = costs.slice(0, 100).map((r) => `<tr><td>${when(r.at)}</td><td>${esc(r.wine)}</td><td>${r.cached ? "repeat" : "new"}</td><td>${money(r.dollars)}</td><td>${r.searches || 0}</td><td>${r.calls || 0}</td></tr>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Wine Babe admin</title><style>
-body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f7f1ec;color:#2b1d1f}
+body{font-family:system-ui,sans-serif;margin:0;padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));background:#f7f1ec;color:#2b1d1f}
 h1,h2{font-weight:600}h2{margin-top:28px}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
 .card{background:#fffaf6;border:1px solid #eadfd8;border-radius:12px;padding:12px}.card b{display:block;font-size:1.3rem}
@@ -103,9 +103,9 @@ export function usersPage(users, now = Date.now()) {
 <div><a href="mailto:${esc(u.email)}">${esc(u.email)}</a>${u.phone ? ` · <a href="tel:${esc(u.phone)}">${esc(u.phone)}</a>` : ""}</div>
 <div class="m">Signed up ${etDate(u.createdAt, true)} · ${u.scans} scan${u.scans === 1 ? "" : "s"}${u.lastScan ? ` · last scan ${etDate(u.lastScan)}` : ""}</div>
 </li>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Wine Babe users</title><style>
-body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f7f1ec;color:#2b1d1f}
+body{font-family:system-ui,sans-serif;margin:0;padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));background:#f7f1ec;color:#2b1d1f}
 h1{font-weight:600;margin:8px 0 12px}
 .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .card{background:#fffaf6;border:1px solid #eadfd8;border-radius:12px;padding:12px}.card b{display:block;font-size:1.3rem}
