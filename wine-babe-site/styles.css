@@ -308,11 +308,6 @@ footer {
   margin: 0;
 }
 
-.wine__views {
-  display: grid;
-  gap: 0.85rem;
-}
-
 .wine img,
 .wine-serve img,
 .claims__graphic img {
